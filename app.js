@@ -1,0 +1,469 @@
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, sendPasswordResetEmail, setPersistence, browserLocalPersistence } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import { initializeFirestore, persistentLocalCache, persistentSingleTabManager, collection, doc, onSnapshot, addDoc, setDoc, updateDoc, deleteDoc, writeBatch, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { firebaseConfig } from './config.js';
+import { pad, ymd, parseYmd, addDays, today, toMin, fromMin, durH, money, moneyPlain, parseMoney, hm, hrs, esc, WD, WDL, dm, dmy, mondayOf, TYPES, autoPay, overlaps, buildIcs, periodRange, periodLabel } from './util.js';
+
+const COLORS = ['#2F6FED', '#6741D9', '#0C8599', '#E8590C', '#D6336C', '#1E7B34', '#B08900', '#495057'];
+const REMS = [['m5', '5:00 sáng ngày đó'], ['h4', 'Trước 4 tiếng'], ['h1', 'Trước 1 tiếng']];
+const MAX_PER_DAY = 5;
+
+const $app = document.getElementById('app');
+const $sheet = document.getElementById('sheet');
+const $toast = document.getElementById('toast');
+
+const S = {
+  user: null, jobs: [], shifts: [], ready: false,
+  tab: localStorage.getItem('tab') || 'cal',
+  month: (() => { const t = today(); return new Date(t.getFullYear(), t.getMonth(), 1); })(),
+  sel: ymd(today()),
+  rep: { mode: 'sum', kind: 'month', anchor: today(), custom: { from: ymd(addDays(today(), -30)), to: ymd(today()) }, job: '' },
+  sheet: null
+};
+
+if (firebaseConfig.apiKey.startsWith('DAN_')) {
+  $app.innerHTML = '<div class="login"><h1>Chưa cấu hình</h1><p>Hãy dán cấu hình Firebase vào file <b>config.js</b> theo hướng dẫn.</p></div>';
+  throw new Error('missing config');
+}
+const fb = initializeApp(firebaseConfig);
+const auth = getAuth(fb);
+setPersistence(auth, browserLocalPersistence).catch(() => {});
+let db;
+try { db = initializeFirestore(fb, { localCache: persistentLocalCache({ tabManager: persistentSingleTabManager() }) }); }
+catch (e) { db = initializeFirestore(fb, {}); }
+
+let unsubs = [];
+const col = name => collection(db, 'users', S.user.uid, name);
+
+onAuthStateChanged(auth, u => {
+  unsubs.forEach(f => f()); unsubs = [];
+  S.user = u; S.ready = false; S.jobs = []; S.shifts = [];
+  if (!u) { renderLogin(); return; }
+  const loaded = { jobs: false, shifts: false };
+  const done = k => { loaded[k] = true; S.ready = loaded.jobs && loaded.shifts; render(); };
+  unsubs.push(onSnapshot(col('jobs'), snap => {
+    S.jobs = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.name.localeCompare(b.name, 'vi'));
+    done('jobs');
+  }, err => toast('Lỗi tải công việc: ' + err.code)));
+  unsubs.push(onSnapshot(col('shifts'), snap => {
+    S.shifts = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    done('shifts');
+  }, err => toast('Lỗi tải lịch: ' + err.code)));
+});
+
+/* ---------- helpers ---------- */
+function toast(msg) { $toast.textContent = msg; $toast.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { $toast.hidden = true; }, 2600); }
+const jobById = id => S.jobs.find(j => j.id === id);
+const shiftsOn = date => S.shifts.filter(s => s.date === date).sort((a, b) => toMin(a.start) - toMin(b.start));
+const colorOf = s => (jobById(s.jobId) || {}).color || s.color || '#495057';
+const placeOf = s => (jobById(s.jobId) || {}).place || s.place || '';
+const icon = {
+  cal: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
+  job: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="3"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 13h18"/></svg>',
+  rep: '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
+  img: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>',
+  icl: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M12 13v5M9.5 15.5h5"/></svg>'
+};
+
+/* ---------- login ---------- */
+function renderLogin(err) {
+  $app.innerHTML = `<form class="login" id="loginForm">
+    <h1>Lịch làm việc</h1><div class="sub">Đăng nhập để lưu lịch và xem trên nhiều máy.</div>
+    <div class="f"><label for="em">Email</label><input class="in" id="em" type="email" autocomplete="username" required></div>
+    <div class="f"><label for="pw">Mật khẩu (ít nhất 6 ký tự)</label><input class="in" id="pw" type="password" autocomplete="current-password" required minlength="6"></div>
+    ${err ? `<div class="err">${esc(err)}</div>` : ''}
+    <div class="acts"><button class="btn" type="submit">Đăng nhập</button>
+    <button class="btn ol" type="button" id="signup">Tạo tài khoản mới</button></div>
+    <button class="link" type="button" id="forgot">Quên mật khẩu?</button>
+  </form>`;
+  const em = () => document.getElementById('em').value.trim(), pw = () => document.getElementById('pw').value;
+  const msg = e => ({ 'auth/invalid-credential': 'Sai email hoặc mật khẩu.', 'auth/email-already-in-use': 'Email này đã có tài khoản, hãy đăng nhập.', 'auth/weak-password': 'Mật khẩu cần ít nhất 6 ký tự.', 'auth/invalid-email': 'Email không hợp lệ.', 'auth/network-request-failed': 'Không có mạng.' }[e.code] || ('Lỗi: ' + e.code));
+  document.getElementById('loginForm').onsubmit = e => { e.preventDefault(); signInWithEmailAndPassword(auth, em(), pw()).catch(x => renderLogin(msg(x))); };
+  document.getElementById('signup').onclick = () => { if (!em() || pw().length < 6) return renderLogin('Nhập email và mật khẩu ít nhất 6 ký tự.'); createUserWithEmailAndPassword(auth, em(), pw()).then(seedJobs).catch(x => renderLogin(msg(x))); };
+  document.getElementById('forgot').onclick = () => { if (!em()) return renderLogin('Nhập email trước.'); sendPasswordResetEmail(auth, em()).then(() => toast('Đã gửi email đặt lại mật khẩu.')).catch(x => renderLogin(msg(x))); };
+}
+
+async function seedJobs(cred) {
+  const c = collection(db, 'users', cred.user.uid, 'jobs');
+  const J = [
+    { name: 'VNVC nửa ngày', place: 'VNVC', color: '#2F6FED', type: 'session', hours: 4, rate: 500000, start: '07:30', order: 1 },
+    { name: 'VNVC cả ngày', place: 'VNVC', color: '#6741D9', type: 'day', hours: 8, rate: 900000, start: '07:30', order: 2 }
+  ];
+  for (const j of J) await addDoc(c, j);
+}
+
+/* ---------- main render ---------- */
+function render() {
+  if (!S.user) return;
+  if (!S.ready) { $app.innerHTML = '<div class="boot">Đang tải dữ liệu…</div>'; return; }
+  const body = S.tab === 'jobs' ? viewJobs() : S.tab === 'rep' ? viewReport() : viewCal();
+  $app.innerHTML = body + `<nav class="tabs">
+    <button class="tab ${S.tab === 'cal' ? 'on' : ''}" data-tab="cal">${icon.cal}Lịch</button>
+    <button class="tab ${S.tab === 'jobs' ? 'on' : ''}" data-tab="jobs">${icon.job}Công việc</button>
+    <button class="tab ${S.tab === 'rep' ? 'on' : ''}" data-tab="rep">${icon.rep}Báo cáo</button></nav>`;
+  if (S.sheet) renderSheet();
+}
+
+/* ---------- calendar ---------- */
+function viewCal() {
+  const t = today(), tY = ymd(t);
+  const strip = [...Array(7)].map((_, i) => {
+    const d = addDays(t, i), k = ymd(d), sh = shiftsOn(k);
+    const lb = sh.length ? sh.slice(0, 2).map(s => esc(s.jobName.split(' ')[0])).join('<br>') + (sh.length > 2 ? '<br>+' + (sh.length - 2) : '') : 'Nghỉ';
+    return `<button class="sd ${i === 0 ? 'today' : ''}" data-day="${k}"><span class="w">${i === 0 ? 'Nay' : WD[d.getDay()]}</span><span class="d">${d.getDate()}</span>
+      <span class="dots">${sh.slice(0, 4).map(s => `<span class="dot" style="background:${esc(colorOf(s))}"></span>`).join('')}</span><span class="t">${lb}</span></button>`;
+  }).join('');
+  const m = S.month, first = mondayOf(m);
+  const last = new Date(m.getFullYear(), m.getMonth() + 1, 0);
+  const weeks = Math.ceil(((last - first) / 864e5 + 1) / 7);
+  let cells = '', total = 0;
+  for (let i = 0; i < weeks * 7; i++) {
+    const d = addDays(first, i), k = ymd(d), sh = shiftsOn(k);
+    const cls = ['cell', d.getMonth() !== m.getMonth() ? 'out' : '', d.getDay() === 0 ? 'sun' : '', k === tY ? 'today' : '', k === S.sel ? 'sel' : ''].join(' ');
+    cells += `<button class="${cls}" data-day="${k}" aria-label="${dmy(d)}${sh.length ? ', ' + sh.length + ' ca' : ''}"><span class="n">${d.getDate()}</span><span class="dots">${sh.slice(0, 4).map(s => `<span class="dot" style="background:${esc(colorOf(s))}"></span>`).join('')}</span></button>`;
+  }
+  S.shifts.forEach(s => { const d = parseYmd(s.date); if (d.getMonth() === m.getMonth() && d.getFullYear() === m.getFullYear()) total += s.pay || 0; });
+  const selD = parseYmd(S.sel), sel = shiftsOn(S.sel);
+  return `<div class="page">
+    <div class="hdr"><div><div class="sub">Hôm nay, ${WDL[t.getDay()]} ${dm(t)}</div><h1>Tháng ${m.getMonth() + 1}, ${m.getFullYear()}</h1></div>
+      <div><button class="rbtn" data-act="mprev" aria-label="Tháng trước">‹</button> <button class="rbtn" data-act="mnext" aria-label="Tháng sau">›</button></div></div>
+    <div class="lbl">7 ngày tới</div><div class="strip">${strip}</div>
+    <div class="wk"><span>T2</span><span>T3</span><span>T4</span><span>T5</span><span>T6</span><span>T7</span><span style="color:var(--red)">CN</span></div>
+    <div class="grid">${cells}</div>
+    <div class="card"><div class="row" style="justify-content:space-between;align-items:baseline"><span class="b">${S.sel === tY ? 'Hôm nay' : WDL[selD.getDay()] + ' ' + dm(selD)} · ${sel.length} ca</span>
+      <span class="sub">Tháng này <b class="nw" style="color:var(--ink)">${money(total)}</b></span></div>
+      ${sel.length ? sel.map(shiftRow).join('') : '<div class="empty">Chưa có lịch. Bấm vào ngày để thêm.</div>'}</div>
+  </div><button class="fab" data-day="${S.sel}" aria-label="Thêm lịch">+</button>`;
+}
+function shiftRow(s) {
+  return `<button class="shift row" data-edit="${s.id}"><span class="bar" style="background:${esc(colorOf(s))}"></span>
+    <span class="grow"><div class="nm">${esc(s.jobName)}</div><div class="mt">${hm(s.start)}–${hm(s.end)}${placeOf(s) ? ' · ' + esc(placeOf(s)) : ''}${s.note ? ' · ' + esc(s.note) : ''}</div></span>
+    <span class="b nw">${money(s.pay)}</span></button>`;
+}
+
+/* ---------- shift sheet ---------- */
+function openShift(date, id) {
+  S.sel = date;
+  const ex = id ? S.shifts.find(s => s.id === id) : null;
+  if (ex) S.sheet = { kind: 'shift', date: ex.date, id, f: { jobId: ex.jobId, start: ex.start, end: ex.end, pay: ex.pay, note: ex.note || '', reminders: ex.reminders || [], payTouched: true } };
+  else {
+    if (!S.jobs.length) { toast('Hãy tạo công việc trước ở tab Công việc.'); S.tab = 'jobs'; render(); return; }
+    const j = S.jobs[0];
+    S.sheet = { kind: 'shift', date, id: null, f: jobDefaults(j, { reminders: JSON.parse(localStorage.getItem('rem') || '["m5","h1"]'), note: '' }) };
+  }
+  render();
+}
+function jobDefaults(j, base) {
+  const start = j.start || '07:30', end = fromMin(toMin(start) + Math.round((j.hours || 4) * 60));
+  return { ...base, jobId: j.id, start, end, pay: autoPay(j, start, end), payTouched: false };
+}
+function shiftSheet() {
+  const sh = S.sheet, f = sh.f, d = parseYmd(sh.date), j = jobById(f.jobId);
+  const others = shiftsOn(sh.date).filter(s => s.id !== sh.id);
+  const clash = others.find(o => overlaps(o, f));
+  const full = !sh.id && others.length >= MAX_PER_DAY;
+  const hint = j ? (j.type === 'hour' ? hrs(durH(f.start, f.end)) + ' giờ × ' + money(j.rate) : TYPES[j.type] + ' · ' + hrs(j.hours) + ' tiếng') : '';
+  const opts = S.jobs.map(x => `<option value="${x.id}" ${x.id === f.jobId ? 'selected' : ''}>${esc(x.name)}${x.place ? ' · ' + esc(x.place) : ''}</option>`).join('')
+    + (f.jobId && !j ? `<option value="${esc(f.jobId)}" selected>(công việc đã xoá)</option>` : '');
+  return `<div class="sh"><button class="x" data-act="close">Đóng</button><span></span><span style="width:40px"></span></div>
+    <h2 style="margin:0;font-size:24px;font-weight:800">${WDL[d.getDay()]}, ${dmy(d)}</h2>
+    <div class="sub">${others.length + (sh.id ? 1 : 0)} ca trong ngày · tối đa ${MAX_PER_DAY}</div>
+    ${others.length ? '<div class="card" style="padding:8px 12px">' + others.map(shiftRow).join('') + '</div>' : ''}
+    ${full ? `<div class="warn">Ngày này đã đủ ${MAX_PER_DAY} ca, không thêm được nữa.</div>` : `
+    <div class="lbl" style="margin-left:0;font-size:15px;color:var(--ink)">${sh.id ? 'Sửa ca' : 'Thêm ca mới'}</div>
+    <div class="f"><label for="fjob">Làm gì</label><select class="in" id="fjob" data-f="jobId">${opts}</select></div>
+    <div class="two"><div class="f"><label for="fs">Từ</label><input class="in ${clash ? 'bad' : ''}" type="time" id="fs" data-f="start" value="${f.start}"></div>
+      <div class="f"><label for="fe">Đến</label><input class="in ${clash ? 'bad' : ''}" type="time" id="fe" data-f="end" value="${f.end}"></div></div>
+    ${clash ? `<div class="warn">⚠ Trùng giờ với ${esc(clash.jobName)} (${hm(clash.start)}–${hm(clash.end)}). Vẫn lưu được nếu chắc chắn.</div>` : ''}
+    <div class="f"><label for="fp">Thù lao (tự điền, sửa được)</label><div class="payw"><input class="in" id="fp" data-f="pay" inputmode="numeric" value="${moneyPlain(f.pay)}"><span class="hint nw">${esc(hint)}</span></div></div>
+    <div class="f"><label for="fn">Ghi chú</label><input class="in" id="fn" data-f="note" value="${esc(f.note)}" placeholder="Ví dụ: mang áo blouse"></div>
+    <div class="f"><span class="flabel">Nhắc lịch (Lịch iPhone sẽ báo)</span><div class="chips">${REMS.map(([k, l]) => `<button type="button" class="chip ${f.reminders.includes(k) ? 'on' : ''}" data-rem="${k}">${f.reminders.includes(k) ? '✓ ' : ''}${l}</button>`).join('')}</div></div>
+    <div class="acts" style="grid-template-columns:minmax(0,1fr) minmax(0,1.3fr)"><button class="btn ol" data-act="save">Chỉ lưu</button><button class="btn" data-act="saveics">${icon.icl}Lưu + Lịch iPhone</button></div>
+    ${sh.id ? '<div class="acts"><button class="btn gh" data-act="delshift">Xoá ca này</button></div>' : ''}`}`;
+}
+async function saveShift(withIcs) {
+  const sh = S.sheet, f = sh.f, j = jobById(f.jobId);
+  if (!f.jobId) return toast('Chọn công việc.');
+  if (!sh.id && shiftsOn(sh.date).length >= MAX_PER_DAY) return toast('Đã đủ ' + MAX_PER_DAY + ' ca trong ngày.');
+  const data = { date: sh.date, jobId: f.jobId, jobName: j ? j.name : (S.shifts.find(s => s.id === sh.id) || {}).jobName || '', color: j ? j.color : '', place: j ? (j.place || '') : '',
+    start: f.start, end: f.end, pay: Number(f.pay) || 0, note: f.note.trim(), reminders: f.reminders, updatedAt: serverTimestamp() };
+  localStorage.setItem('rem', JSON.stringify(f.reminders));
+  let id = sh.id;
+  // write without awaiting the server so it works offline; Firestore syncs later
+  if (id) updateDoc(doc(db, 'users', S.user.uid, 'shifts', id), data).catch(e => toast('Lỗi lưu: ' + e.code));
+  else { const ref = doc(col('shifts')); id = ref.id; setDoc(ref, { ...data, paid: false, createdAt: serverTimestamp() }).catch(e => toast('Lỗi lưu: ' + e.code)); }
+  S.sheet = null; closeSheet(); render();
+  if (withIcs) addToCalendar({ ...data, id });
+  else toast('Đã lưu ca.');
+}
+function addToCalendar(sh) {
+  const ics = buildIcs(sh, sh.place);
+  const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+  const file = new File([blob], 'lich-' + sh.date + '.ics', { type: 'text/calendar' });
+  const url = URL.createObjectURL(blob);
+  // iOS Safari opens a .ics link with the "Add to Calendar" screen.
+  const a = document.createElement('a'); a.href = url; a.rel = 'noopener';
+  if (!/iPhone|iPad|iPod/.test(navigator.userAgent)) a.download = file.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+/* ---------- jobs ---------- */
+function viewJobs() {
+  const list = S.jobs.map(j => {
+    const unit = j.type === 'hour' ? '/ giờ' : j.type === 'day' ? '/ ngày' : '/ buổi';
+    const det = j.type === 'hour' ? 'Nhân theo số giờ làm' : hrs(j.hours) + ' tiếng · bắt đầu ' + hm(j.start || '07:30');
+    return `<button class="job" data-job="${j.id}"><span class="jb" style="background:${esc(j.color)}"></span><span class="grow">
+      <span class="row" style="justify-content:space-between;align-items:baseline"><span style="font-size:16px;font-weight:700">${esc(j.name)}</span><span class="nw" style="font-size:16px;font-weight:800">${money(j.rate)}</span></span>
+      <span class="row" style="justify-content:space-between"><span class="sub">${esc(j.place || '')}</span><span class="sub nw">${unit}</span></span>
+      <span class="row" style="margin-top:6px;gap:6px"><span class="badge" style="color:${j.type === 'hour' ? '#B54708' : j.type === 'day' ? '#5235B8' : '#1F57C8'}">${TYPES[j.type]}</span><span class="sub">${esc(det)}</span></span></span></button>`;
+  }).join('');
+  return `<div class="page"><div class="hdr"><div><h1>Công việc</h1><div class="sub">Mẫu có sẵn để chọn nhanh khi nhập lịch</div></div></div>
+    ${list || '<div class="empty">Chưa có công việc nào.</div>'}
+    <button class="add" data-job="new">+ Thêm công việc</button>
+    <div class="foot">Sửa giá một công việc không làm đổi các ca đã lưu trước đó.<br>Tài khoản: ${esc(S.user.email)} · <button class="link" data-act="logout">Đăng xuất</button></div></div>`;
+}
+function openJob(id) {
+  const j = id === 'new' ? { name: '', place: '', color: COLORS[S.jobs.length % COLORS.length], type: 'session', hours: 4, rate: 0, start: '07:30' } : { ...jobById(id) };
+  S.sheet = { kind: 'job', id: id === 'new' ? null : id, f: j }; renderSheet();
+}
+function jobSheet() {
+  const f = S.sheet.f;
+  const hL = f.type === 'hour' ? 'Số giờ mặc định' : f.type === 'day' ? 'Số giờ một ngày' : 'Số giờ một buổi';
+  const mL = f.type === 'hour' ? 'Giá mỗi giờ' : f.type === 'day' ? 'Giá một ngày' : 'Giá một buổi';
+  const end = fromMin(toMin(f.start || '07:30') + Math.round((f.hours || 0) * 60));
+  const ex = f.type === 'hour' ? `Làm ${hm(f.start)}–${hm(end)} = ${hrs(f.hours)} giờ × ${money(f.rate)} = ${money(f.hours * f.rate)}. Đổi giờ thì tiền tự tính lại.` : `Giờ ${hm(f.start)}–${hm(end)} và ${money(f.rate)} mỗi ${f.type === 'day' ? 'ngày' : 'buổi'}, vẫn sửa được từng ca.`;
+  return `<div class="sh"><button class="x" data-act="close">Đóng</button><span></span><span style="width:40px"></span></div>
+    <h2 style="margin:0;font-size:24px;font-weight:800">${S.sheet.id ? 'Sửa công việc' : 'Thêm công việc'}</h2>
+    <div class="f"><label for="jn">Tên công việc</label><input class="in" id="jn" data-j="name" value="${esc(f.name)}" placeholder="Ví dụ: VNVC nửa ngày"></div>
+    <div class="f"><label for="jp">Nơi làm</label><input class="in" id="jp" data-j="place" value="${esc(f.place)}" placeholder="Ví dụ: VNVC Gò Vấp"></div>
+    <div class="f"><span class="flabel">Màu trên lịch</span><div class="swatches">${COLORS.map(c => `<button type="button" class="sw ${c === f.color ? 'on' : ''}" data-color="${c}" style="background:${c};color:${c}" aria-label="Màu ${c}"></button>`).join('')}</div></div>
+    <div class="f"><span class="flabel">Cách tính tiền</span><div class="segc" style="grid-template-columns:repeat(3,minmax(0,1fr))">${Object.entries(TYPES).map(([k, l]) => `<button type="button" class="${f.type === k ? 'on' : ''}" data-type="${k}">${l}</button>`).join('')}</div></div>
+    <div class="two"><div class="f"><label for="jh">${hL}</label><input class="in" id="jh" data-j="hours" inputmode="decimal" value="${hrs(f.hours)}"></div>
+      <div class="f"><label for="jr">${mL}</label><input class="in" id="jr" data-j="rate" inputmode="numeric" value="${moneyPlain(f.rate)}" style="font-weight:700"></div></div>
+    <div class="f"><label for="js">Giờ bắt đầu thường dùng</label><input class="in" id="js" type="time" data-j="start" value="${f.start || '07:30'}"></div>
+    <div class="card" style="font-size:14px"><b>Khi nhập lịch sẽ tự điền</b><div style="color:#435047" id="jex">${esc(ex)}</div></div>
+    <div class="acts" style="grid-template-columns:${S.sheet.id ? 'minmax(0,1fr) minmax(0,2fr)' : '1fr'}">${S.sheet.id ? '<button class="btn gh" data-act="deljob">Xoá</button>' : ''}<button class="btn" data-act="savejob">Lưu công việc</button></div>`;
+}
+function saveJob() {
+  const f = S.sheet.f;
+  if (!f.name.trim()) return toast('Nhập tên công việc.');
+  if (!f.rate) return toast('Nhập mức thù lao.');
+  const data = { name: f.name.trim(), place: (f.place || '').trim(), color: f.color, type: f.type, hours: Number(f.hours) || 0, rate: Number(f.rate) || 0, start: f.start || '07:30', order: f.order ?? Date.now() };
+  const p = S.sheet.id ? updateDoc(doc(db, 'users', S.user.uid, 'jobs', S.sheet.id), data) : addDoc(col('jobs'), data);
+  p.catch(e => toast('Lỗi lưu: ' + e.code));
+  S.sheet = null; closeSheet(); toast('Đã lưu công việc.');
+}
+
+/* ---------- report ---------- */
+function repData() {
+  const r = S.rep, [from, to] = periodRange(r.kind, r.anchor, r.custom);
+  const a = ymd(from), b = ymd(to);
+  const list = S.shifts.filter(s => s.date >= a && s.date <= b).sort((x, y) => x.date.localeCompare(y.date) || toMin(x.start) - toMin(y.start));
+  return { from, to, list, label: periodLabel(r.kind, from, to) };
+}
+function groupByJob(list) {
+  const g = new Map();
+  list.forEach(s => {
+    const k = s.jobId || s.jobName;
+    if (!g.has(k)) g.set(k, { key: k, name: (jobById(s.jobId) || {}).name || s.jobName, color: colorOf(s), job: jobById(s.jobId), items: [], total: 0, hours: 0 });
+    const x = g.get(k); x.items.push(s); x.total += s.pay || 0; x.hours += durH(s.start, s.end);
+  });
+  return [...g.values()].sort((a, b) => b.total - a.total);
+}
+function jobMeta(g) {
+  const j = g.job, n = g.items.length;
+  if (j && j.type === 'session') return n + ' buổi · ' + hrs(g.hours) + ' giờ';
+  if (j && j.type === 'day') return n + ' ngày · ' + hrs(g.hours) + ' giờ';
+  return hrs(g.hours) + ' giờ · ' + n + ' ca';
+}
+function viewReport() {
+  const r = S.rep, d = repData();
+  const total = d.list.reduce((s, x) => s + (x.pay || 0), 0), paid = d.list.filter(x => x.paid).reduce((s, x) => s + (x.pay || 0), 0);
+  const hours = d.list.reduce((s, x) => s + durH(x.start, x.end), 0);
+  const head = `<div class="page"><div class="hdr"><h1>Báo cáo</h1><button class="pill" data-act="export">${icon.img}Xuất ảnh</button></div>
+    <div class="segc" style="grid-template-columns:repeat(2,minmax(0,1fr))"><button class="${r.mode === 'sum' ? 'on' : ''}" data-rmode="sum">Tổng hợp</button><button class="${r.mode === 'job' ? 'on' : ''}" data-rmode="job">Theo công việc</button></div>
+    <div class="chips" style="margin-top:10px">${[['month', 'Theo tháng'], ['week', 'Theo tuần'], ['custom', 'Tự chọn ngày']].map(([k, l]) => `<button class="chip dk ${r.kind === k ? 'on' : ''}" data-kind="${k}">${l}</button>`).join('')}</div>
+    ${r.kind === 'custom' ? `<div class="two"><div class="f"><label for="rf">Từ ngày</label><input class="in" type="date" id="rf" data-rc="from" value="${r.custom.from}"></div><div class="f"><label for="rt">Đến ngày</label><input class="in" type="date" id="rt" data-rc="to" value="${r.custom.to}"></div></div>`
+      : `<div class="range"><span class="nw">${d.label}</span><span><button class="rbtn" style="width:34px;height:34px;border-radius:10px" data-act="pprev" aria-label="Kỳ trước">‹</button> <button class="rbtn" style="width:34px;height:34px;border-radius:10px" data-act="pnext" aria-label="Kỳ sau">›</button></span></div>`}`;
+  if (r.mode === 'job') return head + viewReportJob(d) + '</div>';
+  const groups = groupByJob(d.list), max = Math.max(1, ...groups.map(g => g.total));
+  return head + `<div class="tot"><div class="sub" style="color:#fff;opacity:.9">Tổng thu nhập</div><div class="big">${money(total)}</div>
+    <div style="font-size:13px;opacity:.9">${d.list.length} ca · ${hrs(hours)} giờ làm</div>
+    <div class="prog"><span style="width:${total ? Math.round(paid / total * 100) : 0}%"></span></div>
+    <div class="row" style="justify-content:space-between;font-size:13px;margin-top:6px"><span>Đã nhận <b class="nw">${money(paid)}</b></span><span>Chưa nhận <b class="nw">${money(total - paid)}</b></span></div></div>
+    <div style="margin-top:8px">${groups.map(g => {
+      const allPaid = g.items.every(x => x.paid);
+      return `<div class="rr"><button class="grow" data-rjob="${esc(g.key)}" style="border:0;background:none;text-align:left;padding:0"><div class="row" style="justify-content:space-between;align-items:baseline"><span style="font-size:15px;font-weight:600">${esc(g.name)}</span><span class="b nw">${money(g.total)}</span></div>
+        <div class="rb"><span style="width:${Math.round(g.total / max * 100)}%;background:${esc(g.color)}"></span></div><div class="hint">${jobMeta(g)} · ${allPaid ? 'đã nhận' : 'chưa nhận'}</div></button>
+        <button class="tick ${allPaid ? 'on' : ''}" data-paid="${esc(g.key)}" aria-label="Đã đối chiếu và nhận tiền">${allPaid ? '✓' : ''}</button></div>`;
+    }).join('') || '<div class="empty">Không có ca nào trong kỳ này.</div>'}</div>
+    <div class="foot">Ô tick: đã đối chiếu và nhận tiền của công việc đó trong kỳ đang xem.</div></div>`;
+}
+function jobFilters() {
+  const opts = S.jobs.map(j => ({ v: 'j:' + j.id, l: j.name }));
+  const places = {}; S.jobs.forEach(j => { if (j.place) (places[j.place] = places[j.place] || []).push(j.id); });
+  Object.entries(places).forEach(([p, ids]) => { if (ids.length > 1) opts.unshift({ v: 'p:' + p, l: p + ' (tất cả)' }); });
+  return opts;
+}
+function filterJob(list, v) {
+  if (!v) return [];
+  if (v.startsWith('p:')) { const p = v.slice(2); return list.filter(s => placeOf(s) === p); }
+  const id = v.slice(2); return list.filter(s => s.jobId === id);
+}
+function viewReportJob(d) {
+  const opts = jobFilters();
+  if (!S.rep.job || !opts.find(o => o.v === S.rep.job)) S.rep.job = opts[0] ? opts[0].v : '';
+  const items = filterJob(d.list, S.rep.job);
+  const total = items.reduce((s, x) => s + (x.pay || 0), 0), hours = items.reduce((s, x) => s + durH(x.start, x.end), 0);
+  const allPaid = items.length && items.every(x => x.paid);
+  return `<div class="f"><label for="rj">Công việc</label><select class="in" id="rj" data-rj="1">${opts.map(o => `<option value="${esc(o.v)}" ${o.v === S.rep.job ? 'selected' : ''}>${esc(o.l)}</option>`).join('')}</select></div>
+    <div class="card row" style="background:var(--gt);justify-content:space-between"><div><div class="sub" style="color:var(--g2);font-weight:700">Thu nhập dự kiến</div><div style="font-size:26px;font-weight:800;color:var(--g2)">${money(total)}</div>
+      <div class="hint">${items.length} ca · ${hrs(hours)} giờ · ${allPaid ? 'Đã nhận' : 'Chưa đối chiếu'}</div></div>
+      ${items.length ? `<button class="chip ${allPaid ? 'on' : ''}" data-paidf="1" style="height:44px">${allPaid ? '✓ Đã nhận' : 'Tick đã nhận'}</button>` : ''}</div>
+    <table class="tbl"><thead><tr><th>Ngày</th><th>Giờ làm</th><th>Tiền</th></tr></thead><tbody>${items.map(s => { const x = parseYmd(s.date); return `<tr><td class="b">${WD[x.getDay()]} ${dm(x)}</td><td><span class="dot" style="display:inline-block;background:${esc(colorOf(s))};margin-right:6px"></span>${hm(s.start)}–${hm(s.end)} · ${hrs(durH(s.start, s.end))}h</td><td>${money(s.pay)}</td></tr>`; }).join('') || '<tr><td colspan="3" class="empty">Không có ca nào.</td></tr>'}</tbody></table>`;
+}
+function setPaid(items) {
+  const v = !items.every(x => x.paid);
+  const b = writeBatch(db);
+  items.forEach(s => b.update(doc(db, 'users', S.user.uid, 'shifts', s.id), { paid: v }));
+  b.commit().catch(e => toast('Lỗi: ' + e.code));
+}
+
+/* ---------- export image ---------- */
+function drawReport() {
+  const d = repData(), r = S.rep, W = 1080, P = 64;
+  let rows, title, big, sub, foot = [];
+  if (r.mode === 'job') {
+    const opt = jobFilters().find(o => o.v === r.job);
+    const items = filterJob(d.list, r.job);
+    const total = items.reduce((s, x) => s + (x.pay || 0), 0), hours = items.reduce((s, x) => s + durH(x.start, x.end), 0);
+    title = (opt ? opt.l : '') + ' · ' + d.label; big = money(total); sub = items.length + ' ca · ' + hrs(hours) + ' giờ · thu nhập dự kiến';
+    rows = items.map(s => { const x = parseYmd(s.date); return { a: WD[x.getDay()] + ' ' + dm(x), b: hm(s.start) + '–' + hm(s.end) + ' · ' + hrs(durH(s.start, s.end)) + 'h', c: money(s.pay), color: colorOf(s), st: s.paid ? 'Đã nhận' : '' }; });
+  } else {
+    const total = d.list.reduce((s, x) => s + (x.pay || 0), 0), paid = d.list.filter(x => x.paid).reduce((s, x) => s + (x.pay || 0), 0);
+    title = 'Báo cáo thu nhập · ' + d.label; big = money(total); sub = dmy(d.from) + ' – ' + dmy(d.to) + ' · ' + d.list.length + ' ca · ' + hrs(d.list.reduce((s, x) => s + durH(x.start, x.end), 0)) + ' giờ';
+    rows = groupByJob(d.list).map(g => ({ a: g.name, b: jobMeta(g), c: money(g.total), color: g.color, st: g.items.every(x => x.paid) ? 'Đã nhận' : 'Chưa nhận' }));
+    foot = ['Đã nhận ' + money(paid), 'Chưa nhận ' + money(total - paid)];
+  }
+  const rowH = r.mode === 'job' ? 76 : 104, headH = 300;
+  const H = headH + 30 + rows.length * rowH + (foot.length ? 90 : 0) + 110;
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d'), F = '-apple-system, "SF Pro Text", "Helvetica Neue", Arial, sans-serif';
+  x.fillStyle = '#fff'; x.fillRect(0, 0, W, H);
+  x.fillStyle = '#1E7B34'; x.fillRect(0, 0, W, headH);
+  x.fillStyle = 'rgba(255,255,255,.9)'; x.font = '600 34px ' + F; x.fillText(title, P, 80, W - 2 * P);
+  x.fillStyle = '#fff'; x.font = '800 104px ' + F; x.fillText(big, P, 200, W - 2 * P);
+  x.fillStyle = 'rgba(255,255,255,.9)'; x.font = '500 30px ' + F; x.fillText(sub, P, 256, W - 2 * P);
+  let y = headH + 30;
+  rows.forEach(rw => {
+    x.fillStyle = rw.color; x.beginPath(); x.arc(P + 9, y + (r.mode === 'job' ? 36 : 40), 9, 0, 7); x.fill();
+    x.fillStyle = '#18211B'; x.font = (r.mode === 'job' ? '700 34px ' : '700 36px ') + F; x.fillText(rw.a, P + 32, y + (r.mode === 'job' ? 48 : 52), 330);
+    x.textAlign = 'right'; x.font = '800 36px ' + F; x.fillText(rw.c, W - P, y + (r.mode === 'job' ? 48 : 52));
+    if (rw.st && r.mode !== 'job') { x.font = '600 26px ' + F; x.fillStyle = rw.st === 'Đã nhận' ? '#1E7B34' : '#B54708'; x.fillText(rw.st, W - P, y + 90); }
+    x.textAlign = 'left'; x.fillStyle = '#5D685F'; x.font = '500 28px ' + F;
+    if (r.mode === 'job') x.fillText(rw.b, P + 380, y + 48, 360); else x.fillText(rw.b, P + 32, y + 90, 600);
+    x.fillStyle = '#E3EBE4'; x.fillRect(P, y + rowH - 2, W - 2 * P, 2);
+    y += rowH;
+  });
+  if (foot.length) { x.font = '600 32px ' + F; x.fillStyle = '#18211B'; x.fillText(foot[0], P, y + 60); x.textAlign = 'right'; x.fillStyle = '#B54708'; x.fillText(foot[1], W - P, y + 60); x.textAlign = 'left'; y += 90; }
+  x.fillStyle = '#7F8A81'; x.font = '500 26px ' + F; x.fillText('Lập ngày ' + dmy(new Date()), P, y + 60);
+  return c;
+}
+function exportImage() {
+  const c = drawReport();
+  c.toBlob(blob => {
+    const url = URL.createObjectURL(blob);
+    S.sheet = { kind: 'img', url, blob }; renderSheet();
+  }, 'image/png');
+}
+async function shareImage() {
+  const file = new File([S.sheet.blob], 'bao-cao.png', { type: 'image/png' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: 'Báo cáo thu nhập' }); } catch (e) { /* user cancelled */ }
+  } else toast('Nhấn giữ vào ảnh để lưu hoặc chia sẻ.');
+}
+
+/* ---------- sheet ---------- */
+function renderSheet() {
+  const sh = S.sheet; if (!sh) return closeSheet();
+  let html = '';
+  if (sh.kind === 'shift') html = shiftSheet();
+  else if (sh.kind === 'job') html = jobSheet();
+  else if (sh.kind === 'img') html = `<div class="sh"><button class="x" data-act="close">Đóng</button><b>Ảnh báo cáo</b><span style="width:40px"></span></div>
+    <img class="preview" src="${sh.url}" alt="Ảnh báo cáo"><div class="hint" style="margin-top:8px">Có thể nhấn giữ vào ảnh để lưu.</div>
+    <div class="acts"><button class="btn" data-act="share">Lưu vào Ảnh / Chia sẻ (Zalo…)</button></div>`;
+  const keep = document.activeElement && document.activeElement.id;
+  const prev = $sheet.querySelector('.sheet'), top = prev ? prev.scrollTop : 0;
+  $sheet.innerHTML = `<div class="sheet" role="dialog" aria-modal="true">${html}</div>`;
+  $sheet.hidden = false; document.body.style.overflow = 'hidden';
+  $sheet.querySelector('.sheet').scrollTop = top;
+  if (keep && keep !== 'fs' && keep !== 'fe') { const el = document.getElementById(keep); if (el && el.tagName === 'INPUT' && el.type !== 'time') { el.focus(); const v = el.value; try { el.setSelectionRange(v.length, v.length); } catch (e) {} } }
+}
+function closeSheet() {
+  if (S.sheet && S.sheet.url) URL.revokeObjectURL(S.sheet.url);
+  S.sheet = null; $sheet.hidden = true; $sheet.innerHTML = ''; document.body.style.overflow = '';
+}
+
+/* ---------- events ---------- */
+document.addEventListener('click', e => {
+  const t = e.target.closest('button,[data-day]'); if (!t) { if (e.target === $sheet) closeSheet(); return; }
+  const ds = t.dataset;
+  if (ds.tab) { S.tab = ds.tab; localStorage.setItem('tab', ds.tab); closeSheet(); render(); window.scrollTo(0, 0); return; }
+  if (ds.day) { openShift(ds.day); return; }
+  if (ds.edit) { const s = S.shifts.find(x => x.id === ds.edit); if (s) openShift(s.date, s.id); return; }
+  if (ds.job) { openJob(ds.job); return; }
+  if (ds.rem) { const f = S.sheet.f; f.reminders = f.reminders.includes(ds.rem) ? f.reminders.filter(r => r !== ds.rem) : [...f.reminders, ds.rem]; renderSheet(); return; }
+  if (ds.color) { S.sheet.f.color = ds.color; renderSheet(); return; }
+  if (ds.type) { S.sheet.f.type = ds.type; renderSheet(); return; }
+  if (ds.rmode) { S.rep.mode = ds.rmode; render(); return; }
+  if (ds.kind) { S.rep.kind = ds.kind; render(); return; }
+  if (ds.rjob) { const v = S.jobs.find(j => j.id === ds.rjob) ? 'j:' + ds.rjob : ''; if (v) { S.rep.job = v; S.rep.mode = 'job'; render(); window.scrollTo(0, 0); } return; }
+  if (ds.paid) { const d = repData(); setPaid(d.list.filter(s => (s.jobId || s.jobName) === ds.paid)); return; }
+  if (ds.paidf) { const d = repData(); setPaid(filterJob(d.list, S.rep.job)); return; }
+  const act = ds.act;
+  if (act === 'close') closeSheet();
+  else if (act === 'mprev' || act === 'mnext') { S.month = new Date(S.month.getFullYear(), S.month.getMonth() + (act === 'mnext' ? 1 : -1), 1); render(); }
+  else if (act === 'save') saveShift(false);
+  else if (act === 'saveics') saveShift(true);
+  else if (act === 'delshift') { if (t.dataset.sure) { deleteDoc(doc(db, 'users', S.user.uid, 'shifts', S.sheet.id)).catch(x => toast('Lỗi: ' + x.code)); closeSheet(); toast('Đã xoá ca. Nhớ xoá trong Lịch iPhone nếu đã thêm.'); } else { t.dataset.sure = '1'; t.textContent = 'Bấm lần nữa để xoá'; } }
+  else if (act === 'savejob') saveJob();
+  else if (act === 'deljob') { if (t.dataset.sure) { deleteDoc(doc(db, 'users', S.user.uid, 'jobs', S.sheet.id)).catch(x => toast('Lỗi: ' + x.code)); closeSheet(); toast('Đã xoá công việc. Các ca cũ vẫn giữ.'); } else { t.dataset.sure = '1'; t.textContent = 'Bấm lần nữa'; } }
+  else if (act === 'pprev' || act === 'pnext') { const k = act === 'pnext' ? 1 : -1, a = S.rep.anchor; S.rep.anchor = S.rep.kind === 'week' ? addDays(a, 7 * k) : new Date(a.getFullYear(), a.getMonth() + k, 1); render(); }
+  else if (act === 'export') exportImage();
+  else if (act === 'share') shareImage();
+  else if (act === 'logout') signOut(auth);
+});
+document.addEventListener('change', e => {
+  const t = e.target, ds = t.dataset;
+  if (ds.f && S.sheet && S.sheet.kind === 'shift') {
+    const f = S.sheet.f;
+    if (ds.f === 'jobId') { const j = jobById(t.value); if (j) Object.assign(f, jobDefaults(j, { reminders: f.reminders, note: f.note })); }
+    else if (ds.f === 'start' || ds.f === 'end') {
+      const j = jobById(f.jobId);
+      if (ds.f === 'start' && j && j.type !== 'hour') { const len = toMin(f.end) - toMin(f.start); f.start = t.value; f.end = fromMin(toMin(t.value) + (len > 0 ? len : (j.hours || 4) * 60)); }
+      else f[ds.f] = t.value;
+      if (!f.payTouched && j) f.pay = autoPay(j, f.start, f.end);
+    }
+    renderSheet();
+  }
+  if (ds.rc) { S.rep.custom[ds.rc] = t.value; if (S.rep.custom.from > S.rep.custom.to) S.rep.custom[ds.rc === 'from' ? 'to' : 'from'] = t.value; render(); }
+  if (ds.rj) { S.rep.job = t.value; render(); }
+});
+document.addEventListener('input', e => {
+  const t = e.target, ds = t.dataset;
+  if (ds.f && S.sheet && S.sheet.kind === 'shift') {
+    if (ds.f === 'pay') { S.sheet.f.pay = parseMoney(t.value); S.sheet.f.payTouched = true; const p = t.selectionStart, before = t.value.length; t.value = moneyPlain(S.sheet.f.pay); try { t.setSelectionRange(p + t.value.length - before, p + t.value.length - before); } catch (x) {} }
+    if (ds.f === 'note') S.sheet.f.note = t.value;
+  }
+  if (ds.j && S.sheet && S.sheet.kind === 'job') {
+    const f = S.sheet.f;
+    if (ds.j === 'rate') { f.rate = parseMoney(t.value); t.value = moneyPlain(f.rate); }
+    else if (ds.j === 'hours') f.hours = Number(t.value.replace(',', '.')) || 0;
+    else f[ds.j] = t.value;
+    if (ds.j !== 'name' && ds.j !== 'place') { const ex = document.getElementById('jex'); const tmp = document.createElement('div'); tmp.innerHTML = jobSheet(); const n = tmp.querySelector('#jex'); if (ex && n) ex.textContent = n.textContent; }
+  }
+});
+$sheet.addEventListener('click', e => { if (e.target === $sheet) closeSheet(); });
+
+if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
