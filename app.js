@@ -67,20 +67,27 @@ const icon = {
 
 /* ---------- login ---------- */
 function renderLogin(err) {
+  const prevEm = (document.getElementById('em') || {}).value || '';
+  const prevPw = (document.getElementById('pw') || {}).value || '';
   $app.innerHTML = `<form class="login" id="loginForm">
     <h1>Lịch làm việc</h1><div class="sub">Đăng nhập để lưu lịch và xem trên nhiều máy.</div>
-    <div class="f"><label for="em">Email</label><input class="in" id="em" type="email" autocomplete="username" required></div>
-    <div class="f"><label for="pw">Mật khẩu (ít nhất 6 ký tự)</label><input class="in" id="pw" type="password" autocomplete="current-password" required minlength="6"></div>
-    ${err ? `<div class="err">${esc(err)}</div>` : ''}
-    <div class="acts"><button class="btn" type="submit">Đăng nhập</button>
+    <div class="f"><label for="em">Email</label><input class="in" id="em" type="email" autocomplete="username" autocapitalize="off" value="${esc(prevEm)}"></div>
+    <div class="f"><label for="pw">Mật khẩu (ít nhất 6 ký tự)</label><input class="in" id="pw" type="password" autocomplete="current-password" value="${esc(prevPw)}"></div>
+    <div class="err" id="lerr">${err ? esc(err) : ''}</div>
+    <div class="acts"><button class="btn" type="submit" id="signin">Đăng nhập</button>
     <button class="btn ol" type="button" id="signup">Tạo tài khoản mới</button></div>
     <button class="link" type="button" id="forgot">Quên mật khẩu?</button>
   </form>`;
   const em = () => document.getElementById('em').value.trim(), pw = () => document.getElementById('pw').value;
-  const msg = e => ({ 'auth/invalid-credential': 'Sai email hoặc mật khẩu.', 'auth/email-already-in-use': 'Email này đã có tài khoản, hãy đăng nhập.', 'auth/weak-password': 'Mật khẩu cần ít nhất 6 ký tự.', 'auth/invalid-email': 'Email không hợp lệ.', 'auth/network-request-failed': 'Không có mạng.' }[e.code] || ('Lỗi: ' + e.code));
-  document.getElementById('loginForm').onsubmit = e => { e.preventDefault(); signInWithEmailAndPassword(auth, em(), pw()).catch(x => renderLogin(msg(x))); };
-  document.getElementById('signup').onclick = () => { if (!em() || pw().length < 6) return renderLogin('Nhập email và mật khẩu ít nhất 6 ký tự.'); createUserWithEmailAndPassword(auth, em(), pw()).then(seedJobs).catch(x => renderLogin(msg(x))); };
-  document.getElementById('forgot').onclick = () => { if (!em()) return renderLogin('Nhập email trước.'); sendPasswordResetEmail(auth, em()).then(() => toast('Đã gửi email đặt lại mật khẩu.')).catch(x => renderLogin(msg(x))); };
+  const msg = e => ({ 'auth/invalid-credential': 'Sai email hoặc mật khẩu.', 'auth/wrong-password': 'Sai mật khẩu.', 'auth/user-not-found': 'Chưa có tài khoản với email này, hãy bấm Tạo tài khoản mới.',
+    'auth/email-already-in-use': 'Email này đã có tài khoản, hãy bấm Đăng nhập.', 'auth/weak-password': 'Mật khẩu cần ít nhất 6 ký tự.', 'auth/invalid-email': 'Email không hợp lệ, kiểm tra lại (ví dụ ten@gmail.com).',
+    'auth/missing-password': 'Nhập mật khẩu.', 'auth/network-request-failed': 'Không có mạng, thử lại.', 'auth/too-many-requests': 'Thử quá nhiều lần, đợi vài phút rồi thử lại.',
+    'auth/operation-not-allowed': 'Firebase chưa bật đăng nhập Email/Password (Authentication › Sign-in method).', 'auth/configuration-not-found': 'Firebase chưa bật Authentication (Authentication › Get started).' }[e.code] || ('Lỗi: ' + (e.code || e.message)));
+  const setErr = s => { document.getElementById('lerr').textContent = s; };
+  const busy = (b, label) => { ['signin', 'signup'].forEach(id => { document.getElementById(id).disabled = b; }); if (b) setErr(label); };
+  document.getElementById('loginForm').onsubmit = e => { e.preventDefault(); if (!em() || !pw()) return setErr('Nhập email và mật khẩu.'); busy(true, 'Đang đăng nhập…'); signInWithEmailAndPassword(auth, em(), pw()).catch(x => { busy(false); setErr(msg(x)); }); };
+  document.getElementById('signup').onclick = () => { if (!em() || pw().length < 6) return setErr('Nhập email và mật khẩu ít nhất 6 ký tự.'); busy(true, 'Đang tạo tài khoản…'); createUserWithEmailAndPassword(auth, em(), pw()).then(seedJobs).catch(x => { busy(false); setErr(msg(x)); }); };
+  document.getElementById('forgot').onclick = () => { if (!em()) return setErr('Nhập email trước.'); sendPasswordResetEmail(auth, em()).then(() => setErr('Đã gửi email đặt lại mật khẩu.')).catch(x => setErr(msg(x))); };
 }
 
 async function seedJobs(cred) {
