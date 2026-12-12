@@ -52,7 +52,10 @@ onAuthStateChanged(auth, u => {
 });
 
 /* ---------- helpers ---------- */
-function toast(msg) { $toast.textContent = msg; $toast.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { $toast.hidden = true; }, 2600); }
+function toast(msg) {
+  const k = /^Lỗi/.test(msg) ? ['warn', '#FFA94D'] : /^Đã/.test(msg) ? ['check', '#7BD88F'] : ['info', '#fff'];
+  $toast.innerHTML = `<span style="color:${k[1]};display:flex">${ic(k[0], 18)}</span><span>${esc(msg)}</span>`;
+  $toast.hidden = true; void $toast.offsetWidth; $toast.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { $toast.hidden = true; }, 2600); }
 const jobById = id => S.jobs.find(j => j.id === id);
 const shiftsOn = date => S.shifts.filter(s => s.date === date).sort((a, b) => toMin(a.start) - toMin(b.start));
 const colorOf = s => (jobById(s.jobId) || {}).color || s.color || '#495057';
@@ -64,6 +67,31 @@ const icon = {
   img: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>',
   icl: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M12 13v5M9.5 15.5h5"/></svg>'
 };
+// Icon set (same stroke style). The first 8 can be picked for a job, so jobs differ by more than colour.
+const ICO = {
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/>',
+  brief: '<rect x="3" y="7" width="18" height="13" rx="3"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 13h18"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  cross: '<rect x="3" y="3" width="18" height="18" rx="5"/><path d="M12 8v8M8 12h8"/>',
+  home: '<path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6h-6v6H5a1 1 0 0 1-1-1z"/>',
+  star: '<path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/>',
+  heart: '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>',
+  coffee: '<path d="M4 9h12v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5zM16 10h1.5a2.5 2.5 0 0 1 0 5H16M8 3v3M12 3v3"/>',
+  chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+  check: '<path d="M5 12l5 5L20 7"/>',
+  warn: '<path d="M12 4L2.5 20h19z"/><path d="M12 10v4M12 17v.5"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 8v.5M12 11v5"/>'
+};
+const JOB_ICONS = ['sun', 'moon', 'brief', 'clock', 'cross', 'home', 'star', 'heart'];
+function ic(k, s) { return `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICO[k] || ICO.brief}</svg>`; }
+const jobIcon = j => (JOB_ICONS.includes(j.icon) ? j.icon : { session: 'sun', day: 'brief', hour: 'clock' }[j.type] || 'brief');
+const iconOf = s => { const j = jobById(s.jobId); return j ? jobIcon(j) : 'brief'; };
+const hex = c => (/^#[0-9a-f]{6}$/i.test(c || '') ? c : '#495057');
+const rgb = c => [1, 3, 5].map(i => parseInt(hex(c).slice(i, i + 2), 16));
+const tint = (c, a) => 'rgba(' + rgb(c).join(',') + ',' + a + ')';
+const shade = (c, k) => '#' + rgb(c).map(v => Math.round(v * (1 - k)).toString(16).padStart(2, '0')).join('');
+const REDUCED = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /* ---------- login ---------- */
 function renderLogin(err) {
@@ -102,14 +130,62 @@ async function seedJobs(cred) {
 /* ---------- main render ---------- */
 function render() {
   if (!S.user) return;
-  if (!S.ready) { $app.innerHTML = '<div class="boot">Đang tải dữ liệu…</div>'; return; }
+  if (!S.ready) { $app.innerHTML = '<div class="page" aria-label="Đang tải dữ liệu…"><div class="skl" style="height:34px;width:55%"></div><div class="skl" style="height:110px"></div><div class="skl" style="height:108px"></div><div class="skl" style="height:64px"></div><div class="skl" style="height:64px;width:80%"></div></div>'; render.last = ''; return; }
+  S.enter = render.last !== S.tab; render.last = S.tab; S.grow = S.enter && !REDUCED;
   const body = S.tab === 'jobs' ? viewJobs() : S.tab === 'rep' ? viewReport() : viewCal();
   $app.innerHTML = body + `<nav class="tabs">
     <button class="tab ${S.tab === 'cal' ? 'on' : ''}" data-tab="cal">${icon.cal}Lịch</button>
     <button class="tab ${S.tab === 'jobs' ? 'on' : ''}" data-tab="jobs">${icon.job}Công việc</button>
     <button class="tab ${S.tab === 'rep' ? 'on' : ''}" data-tab="rep">${icon.rep}Báo cáo</button></nav>`;
+  if (S.enter) { const p = $app.querySelector('.page'); if (p) p.classList.add('enter'); if (S.grow && S.tab === 'rep') growReport(); }
+  if (S.slide) { const g = $app.querySelector('.grid'); if (g) g.classList.add(S.slide); S.slide = ''; }
+  if (S.party) { S.party = false; party(); }
+  S.pop = '';
   if (S.sheet) renderSheet();
 }
+// Report entrance: total counts up, ring and bars grow.
+function growReport() {
+  const t = $app.querySelector('#totv');
+  if (t) { const v = Number(t.dataset.v) || 0, t0 = performance.now(); const f = n => { const p = Math.min(1, (n - t0) / 600), e = 1 - Math.pow(1 - p, 3); t.textContent = money(p < 1 ? Math.round(v * e / 1000) * 1000 : v); if (p < 1) requestAnimationFrame(f); }; requestAnimationFrame(f); }
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    $app.querySelectorAll('[data-w]').forEach(b => { b.style.width = b.dataset.w + '%'; });
+    $app.querySelectorAll('[data-dash]').forEach(c => { c.setAttribute('stroke-dasharray', c.dataset.dash + ' 214'); });
+  }));
+}
+// Confetti when everything in the period is ticked as paid.
+function party() {
+  if (REDUCED) return;
+  const box = $app.querySelector('[data-party]'); if (!box) return;
+  const cols = ['#FFD43B', '#FFFFFF', '#7BD88F', '#74C0FC', '#F783AC'];
+  for (let i = 0; i < 28; i++) {
+    const p = document.createElement('i'); p.className = 'cf';
+    p.style.cssText = `left:${Math.random() * 100}%;background:${cols[i % 5]};animation-duration:${0.9 + Math.random() * 0.7}s;animation-delay:${Math.random() * 0.25}s`;
+    box.appendChild(p); setTimeout(() => p.remove(), 2200);
+  }
+}
+// Next (or current) shift for the card at the top of the calendar.
+function nextShift() {
+  const now = Date.now();
+  return S.shifts.map(s => { const st = parseYmd(s.date).getTime() + toMin(s.start) * 6e4; return { s, st, en: st + durH(s.start, s.end) * 36e5 }; })
+    .filter(x => x.en > now).sort((a, b) => a.st - b.st)[0];
+}
+function untilText(x) {
+  const now = Date.now(), on = x.st <= now, m = Math.max(1, Math.round(((on ? x.en : x.st) - now) / 6e4));
+  const t = m < 60 ? m + ' phút' : m < 1440 ? Math.floor(m / 60) + ' giờ' + (m % 60 ? ' ' + (m % 60) + ' phút' : '') : Math.floor(m / 1440) + ' ngày';
+  return (on ? 'Đang làm · còn ' : 'Còn ') + t;
+}
+function heroCard() {
+  const x = nextShift();
+  if (!x) return `<div class="hero"><span class="hl">Chưa có ca sắp tới</span><span class="hs">Bấm nút + để thêm ca mới.</span></div>`;
+  const s = x.s, d = parseYmd(s.date), when = s.date === ymd(today()) ? 'Hôm nay' : WD[d.getDay()] + ' ' + dm(d);
+  return `<button class="hero" data-edit="${s.id}"><span class="row"><span class="hl">Ca tiếp theo · ${when}</span><span class="cdn" id="cdn" data-id="${s.id}">${ic('clock', 14)}<span>${untilText(x)}</span></span></span>
+    <span class="hn">${esc(s.jobName)}</span><span class="hs">${hm(s.start)} – ${hm(s.end)}${placeOf(s) ? ' · ' + esc(placeOf(s)) : ''} · ${money(s.pay)}</span></button>`;
+}
+setInterval(() => {
+  const c = document.getElementById('cdn'), x = S.ready && S.tab === 'cal' ? nextShift() : null;
+  if (!c || !x) return;
+  if (x.s.id !== c.dataset.id) { if (!S.sheet) render(); } else c.lastElementChild.textContent = untilText(x);
+}, 30000);
 
 /* ---------- calendar ---------- */
 function viewCal() {
@@ -117,8 +193,9 @@ function viewCal() {
   const strip = [...Array(7)].map((_, i) => {
     const d = addDays(t, i), k = ymd(d), sh = shiftsOn(k);
     const lb = sh.length ? sh.slice(0, 2).map(s => esc(s.jobName.split(' ')[0])).join('<br>') + (sh.length > 2 ? '<br>+' + (sh.length - 2) : '') : 'Nghỉ';
-    return `<button class="sd ${i === 0 ? 'today' : ''}" data-day="${k}"><span class="w">${i === 0 ? 'Nay' : WD[d.getDay()]}</span><span class="d">${d.getDate()}</span>
-      <span class="dots">${sh.slice(0, 4).map(s => `<span class="dot" style="background:${esc(colorOf(s))}"></span>`).join('')}</span><span class="t">${lb}</span></button>`;
+    const c0 = sh.length ? colorOf(sh[0]) : '';
+    return `<button class="sd ${i === 0 ? 'today' : ''}" data-day="${k}"${c0 ? ` style="background:${tint(c0, .14)}"` : ''}><span class="cb" style="background:${c0 ? hex(c0) : 'transparent'}"></span><span class="w">${i === 0 ? 'Nay' : WD[d.getDay()]}</span><span class="d">${d.getDate()}</span>
+      <span class="ics">${sh.slice(0, 3).map(s => `<span style="color:${shade(colorOf(s), .25)};display:flex">${ic(iconOf(s), 13)}</span>`).join('')}</span><span class="t"${c0 ? ` style="color:${shade(c0, .45)}"` : ' style="color:var(--mut)"'}>${lb}</span></button>`;
   }).join('');
   const m = S.month, first = mondayOf(m);
   const last = new Date(m.getFullYear(), m.getMonth() + 1, 0);
@@ -127,24 +204,26 @@ function viewCal() {
   for (let i = 0; i < weeks * 7; i++) {
     const d = addDays(first, i), k = ymd(d), sh = shiftsOn(k);
     const cls = ['cell', d.getMonth() !== m.getMonth() ? 'out' : '', d.getDay() === 0 ? 'sun' : '', k === tY ? 'today' : '', k === S.sel ? 'sel' : ''].join(' ');
-    cells += `<button class="${cls}" data-day="${k}" aria-label="${dmy(d)}${sh.length ? ', ' + sh.length + ' ca' : ''}"><span class="n">${d.getDate()}</span><span class="dots">${sh.slice(0, 4).map(s => `<span class="dot" style="background:${esc(colorOf(s))}"></span>`).join('')}</span></button>`;
+    cells += `<button class="${cls}" data-day="${k}" aria-label="${dmy(d)}${sh.length ? ', ' + sh.length + ' ca' : ''}"><span class="n">${d.getDate()}</span><span class="ics">${sh.slice(0, 3).map(s => `<span style="color:${hex(colorOf(s))};display:flex">${ic(iconOf(s), 12)}</span>`).join('')}</span></button>`;
   }
   S.shifts.forEach(s => { const d = parseYmd(s.date); if (d.getMonth() === m.getMonth() && d.getFullYear() === m.getFullYear()) total += s.pay || 0; });
   const selD = parseYmd(S.sel), sel = shiftsOn(S.sel);
   return `<div class="page">
     <div class="hdr"><div><div class="sub">Hôm nay, ${WDL[t.getDay()]} ${dm(t)}</div><h1>Tháng ${m.getMonth() + 1}, ${m.getFullYear()}</h1></div>
       <div><button class="rbtn" data-act="mprev" aria-label="Tháng trước">‹</button> <button class="rbtn" data-act="mnext" aria-label="Tháng sau">›</button></div></div>
+    ${heroCard()}
     <div class="lbl">7 ngày tới</div><div class="strip">${strip}</div>
     <div class="wk"><span>T2</span><span>T3</span><span>T4</span><span>T5</span><span>T6</span><span>T7</span><span style="color:var(--red)">CN</span></div>
     <div class="grid">${cells}</div>
-    <div class="card"><div class="row" style="justify-content:space-between;align-items:baseline"><span class="b">${S.sel === tY ? 'Hôm nay' : WDL[selD.getDay()] + ' ' + dm(selD)} · ${sel.length} ca</span>
+    <div class="day"><div class="row" style="justify-content:space-between;align-items:baseline"><span class="b">${S.sel === tY ? 'Hôm nay' : WDL[selD.getDay()] + ' ' + dm(selD)} · ${sel.length} ca</span>
       <span class="sub">Tháng này <b class="nw" style="color:var(--ink)">${money(total)}</b></span></div>
-      ${sel.length ? sel.map(shiftRow).join('') : '<div class="empty">Chưa có lịch. Bấm vào ngày để thêm.</div>'}</div>
+      ${sel.length ? sel.map(shiftRow).join('') : `<div class="rest"><span class="restic">${ic('coffee', 26)}</span><div class="b">Ngày nghỉ, thư giãn nhé</div><div class="sub">Bấm vào ngày hoặc nút + để thêm ca làm</div></div>`}</div>
   </div><button class="fab" data-day="${S.sel}" aria-label="Thêm lịch">+</button>`;
 }
 function shiftRow(s) {
-  return `<button class="shift row" data-edit="${s.id}"><span class="bar" style="background:${esc(colorOf(s))}"></span>
-    <span class="grow"><div class="nm">${esc(s.jobName)}</div><div class="mt">${hm(s.start)}–${hm(s.end)}${placeOf(s) ? ' · ' + esc(placeOf(s)) : ''}${s.note ? ' · ' + esc(s.note) : ''}</div></span>
+  const c = colorOf(s), more = [placeOf(s), s.note].filter(Boolean).map(esc).join(' · ');
+  return `<button class="shift" data-edit="${s.id}" style="background:${tint(c, .14)};color:${shade(c, .45)}"><span class="sic" style="color:${hex(c)}">${ic(iconOf(s), 20)}</span>
+    <span class="grow"><span class="nm">${esc(s.jobName)}</span><span class="tm">${hm(s.start)}–${hm(s.end)}</span>${more ? `<span class="mt">${more}</span>` : ''}</span>
     <span class="b nw">${money(s.pay)}</span></button>`;
 }
 
@@ -175,16 +254,16 @@ function shiftSheet() {
   return `<div class="sh"><button class="x" data-act="close">Đóng</button><span></span><span style="width:40px"></span></div>
     <h2 style="margin:0;font-size:24px;font-weight:800">${WDL[d.getDay()]}, ${dmy(d)}</h2>
     <div class="sub">${others.length + (sh.id ? 1 : 0)} ca trong ngày · tối đa ${MAX_PER_DAY}</div>
-    ${others.length ? '<div class="card" style="padding:8px 12px">' + others.map(shiftRow).join('') + '</div>' : ''}
+    ${others.length ? '<div>' + others.map(shiftRow).join('') + '</div>' : ''}
     ${full ? `<div class="warn">Ngày này đã đủ ${MAX_PER_DAY} ca, không thêm được nữa.</div>` : `
     <div class="lbl" style="margin-left:0;font-size:15px;color:var(--ink)">${sh.id ? 'Sửa ca' : 'Thêm ca mới'}</div>
     <div class="f"><label for="fjob">Làm gì</label><select class="in" id="fjob" data-f="jobId">${opts}</select></div>
     <div class="two"><div class="f"><label for="fs">Từ</label><input class="in ${clash ? 'bad' : ''}" type="time" id="fs" data-f="start" value="${f.start}"></div>
       <div class="f"><label for="fe">Đến</label><input class="in ${clash ? 'bad' : ''}" type="time" id="fe" data-f="end" value="${f.end}"></div></div>
-    ${clash ? `<div class="warn">⚠ Trùng giờ với ${esc(clash.jobName)} (${hm(clash.start)}–${hm(clash.end)}). Vẫn lưu được nếu chắc chắn.</div>` : ''}
+    ${clash ? `<div class="warn">${ic('warn', 18)}<span>Trùng giờ với ${esc(clash.jobName)} (${hm(clash.start)}–${hm(clash.end)}). Vẫn lưu được nếu chắc chắn.</span></div>` : ''}
     <div class="f"><label for="fp">Thù lao (tự điền, sửa được)</label><div class="payw"><input class="in" id="fp" data-f="pay" inputmode="numeric" value="${moneyPlain(f.pay)}"><span class="hint nw">${esc(hint)}</span></div></div>
     <div class="f"><label for="fn">Ghi chú</label><input class="in" id="fn" data-f="note" value="${esc(f.note)}" placeholder="Ví dụ: mang áo blouse"></div>
-    <div class="f"><span class="flabel">Nhắc lịch (Lịch iPhone sẽ báo)</span><div class="chips">${REMS.map(([k, l]) => `<button type="button" class="chip ${f.reminders.includes(k) ? 'on' : ''}" data-rem="${k}">${f.reminders.includes(k) ? '✓ ' : ''}${l}</button>`).join('')}</div></div>
+    <div class="f"><span class="flabel">Nhắc lịch (Lịch iPhone sẽ báo)</span><div class="chips">${REMS.map(([k, l]) => `<button type="button" class="chip ${f.reminders.includes(k) ? 'on' : ''}" data-rem="${k}">${f.reminders.includes(k) ? ic('check', 16) : ''}${l}</button>`).join('')}</div></div>
     <div class="acts" style="grid-template-columns:minmax(0,1fr) minmax(0,1.3fr)"><button class="btn ol" data-act="save">Chỉ lưu</button><button class="btn" data-act="saveics">${icon.icl}Lưu + Lịch iPhone</button></div>
     ${sh.id ? '<div class="acts"><button class="btn gh" data-act="delshift">Xoá ca này</button></div>' : ''}`}`;
 }
@@ -199,9 +278,17 @@ async function saveShift(withIcs) {
   // write without awaiting the server so it works offline; Firestore syncs later
   if (id) updateDoc(doc(db, 'users', S.user.uid, 'shifts', id), data).catch(e => toast('Lỗi lưu: ' + e.code));
   else { const ref = doc(col('shifts')); id = ref.id; setDoc(ref, { ...data, paid: false, createdAt: serverTimestamp() }).catch(e => toast('Lỗi lưu: ' + e.code)); }
-  S.sheet = null; closeSheet(); render();
-  if (withIcs) addToCalendar({ ...data, id });
-  else toast('Đã lưu ca.');
+  S.sheet = null;
+  if (withIcs) { closeSheet(); render(); addToCalendar({ ...data, id }); }
+  else doneThen('save', () => { closeSheet(); render(); toast('Đã lưu ca.'); });
+}
+// Save button turns into "✓ Đã lưu" for a moment, then the sheet closes (data is already written).
+function doneThen(act, fn) {
+  const b = $sheet.querySelector(`[data-act="${act}"]`);
+  if (!b) return fn();
+  $sheet.querySelectorAll('button').forEach(x => { x.disabled = true; });
+  b.classList.add('done'); b.innerHTML = ic('check', 20) + 'Đã lưu';
+  setTimeout(fn, 450);
 }
 function addToCalendar(sh) {
   const ics = buildIcs(sh, sh.place);
@@ -217,13 +304,15 @@ function addToCalendar(sh) {
 
 /* ---------- jobs ---------- */
 function viewJobs() {
+  const mk = ymd(today()).slice(0, 7);
   const list = S.jobs.map(j => {
     const unit = j.type === 'hour' ? '/ giờ' : j.type === 'day' ? '/ ngày' : '/ buổi';
-    const det = j.type === 'hour' ? 'Nhân theo số giờ làm' : hrs(j.hours) + ' tiếng · bắt đầu ' + hm(j.start || '07:30');
-    return `<button class="job" data-job="${j.id}"><span class="jb" style="background:${esc(j.color)}"></span><span class="grow">
+    const mine = S.shifts.filter(s => s.jobId === j.id && s.date.startsWith(mk));
+    const cnt = j.type === 'hour' ? hrs(mine.reduce((a, s) => a + durH(s.start, s.end), 0)) + ' giờ' : mine.length + (j.type === 'day' ? ' ngày' : ' buổi');
+    return `<button class="job" data-job="${j.id}" style="background:${tint(j.color, .14)};color:${shade(j.color, .45)}"><span class="jic" style="color:${hex(j.color)}">${ic(jobIcon(j), 24)}</span><span class="grow">
       <span class="row" style="justify-content:space-between;align-items:baseline"><span style="font-size:16px;font-weight:700">${esc(j.name)}</span><span class="nw" style="font-size:16px;font-weight:800">${money(j.rate)}</span></span>
-      <span class="row" style="justify-content:space-between"><span class="sub">${esc(j.place || '')}</span><span class="sub nw">${unit}</span></span>
-      <span class="row" style="margin-top:6px;gap:6px"><span class="badge" style="color:${j.type === 'hour' ? '#B54708' : j.type === 'day' ? '#5235B8' : '#1F57C8'}">${TYPES[j.type]}</span><span class="sub">${esc(det)}</span></span></span></button>`;
+      <span class="row" style="justify-content:space-between;font-size:13px;font-weight:500"><span>${esc(j.place || '')}</span><span class="nw">${unit}</span></span>
+      <span class="mchip">${ic('chart', 14)}Tháng này: ${cnt}</span></span></button>`;
   }).join('');
   return `<div class="page"><div class="hdr"><div><h1>Công việc</h1><div class="sub">Mẫu có sẵn để chọn nhanh khi nhập lịch</div></div></div>
     ${list || '<div class="empty">Chưa có công việc nào.</div>'}
@@ -245,6 +334,7 @@ function jobSheet() {
     <div class="f"><label for="jn">Tên công việc</label><input class="in" id="jn" data-j="name" value="${esc(f.name)}" placeholder="Ví dụ: VNVC nửa ngày"></div>
     <div class="f"><label for="jp">Nơi làm</label><input class="in" id="jp" data-j="place" value="${esc(f.place)}" placeholder="Ví dụ: VNVC Gò Vấp"></div>
     <div class="f"><span class="flabel">Màu trên lịch</span><div class="swatches">${COLORS.map(c => `<button type="button" class="sw ${c === f.color ? 'on' : ''}" data-color="${c}" style="background:${c};color:${c}" aria-label="Màu ${c}"></button>`).join('')}</div></div>
+    <div class="f"><span class="flabel">Biểu tượng (để phân biệt khi màu giống nhau)</span><div class="swatches">${JOB_ICONS.map((k, i) => `<button type="button" class="ico ${k === jobIcon(f) ? 'on' : ''}" data-icon="${k}" style="color:${hex(f.color)}" aria-label="Biểu tượng ${['mặt trời', 'mặt trăng', 'cặp', 'đồng hồ', 'chữ thập', 'nhà', 'ngôi sao', 'trái tim'][i]}">${ic(k, 22)}</button>`).join('')}</div></div>
     <div class="f"><span class="flabel">Cách tính tiền</span><div class="segc" style="grid-template-columns:repeat(3,minmax(0,1fr))">${Object.entries(TYPES).map(([k, l]) => `<button type="button" class="${f.type === k ? 'on' : ''}" data-type="${k}">${l}</button>`).join('')}</div></div>
     <div class="two"><div class="f"><label for="jh">${hL}</label><input class="in" id="jh" data-j="hours" inputmode="decimal" value="${hrs(f.hours)}"></div>
       <div class="f"><label for="jr">${mL}</label><input class="in" id="jr" data-j="rate" inputmode="numeric" value="${moneyPlain(f.rate)}" style="font-weight:700"></div></div>
@@ -256,10 +346,10 @@ function saveJob() {
   const f = S.sheet.f;
   if (!f.name.trim()) return toast('Nhập tên công việc.');
   if (!f.rate) return toast('Nhập mức thù lao.');
-  const data = { name: f.name.trim(), place: (f.place || '').trim(), color: f.color, type: f.type, hours: Number(f.hours) || 0, rate: Number(f.rate) || 0, start: f.start || '07:30', order: f.order ?? Date.now() };
+  const data = { name: f.name.trim(), place: (f.place || '').trim(), color: f.color, icon: f.icon || '', type: f.type, hours: Number(f.hours) || 0, rate: Number(f.rate) || 0, start: f.start || '07:30', order: f.order ?? Date.now() };
   const p = S.sheet.id ? updateDoc(doc(db, 'users', S.user.uid, 'jobs', S.sheet.id), data) : addDoc(col('jobs'), data);
   p.catch(e => toast('Lỗi lưu: ' + e.code));
-  S.sheet = null; closeSheet(); toast('Đã lưu công việc.');
+  S.sheet = null; doneThen('savejob', () => { closeSheet(); toast('Đã lưu công việc.'); });
 }
 
 /* ---------- report ---------- */
@@ -292,18 +382,21 @@ function viewReport() {
     <div class="segc" style="grid-template-columns:repeat(2,minmax(0,1fr))"><button class="${r.mode === 'sum' ? 'on' : ''}" data-rmode="sum">Tổng hợp</button><button class="${r.mode === 'job' ? 'on' : ''}" data-rmode="job">Theo công việc</button></div>
     <div class="chips" style="margin-top:10px">${[['month', 'Theo tháng'], ['week', 'Theo tuần'], ['custom', 'Tự chọn ngày']].map(([k, l]) => `<button class="chip dk ${r.kind === k ? 'on' : ''}" data-kind="${k}">${l}</button>`).join('')}</div>
     ${r.kind === 'custom' ? `<div class="two"><div class="f"><label for="rf">Từ ngày</label><input class="in" type="date" id="rf" data-rc="from" value="${r.custom.from}"></div><div class="f"><label for="rt">Đến ngày</label><input class="in" type="date" id="rt" data-rc="to" value="${r.custom.to}"></div></div>`
-      : `<div class="range"><span class="nw">${d.label}</span><span><button class="rbtn" style="width:34px;height:34px;border-radius:10px" data-act="pprev" aria-label="Kỳ trước">‹</button> <button class="rbtn" style="width:34px;height:34px;border-radius:10px" data-act="pnext" aria-label="Kỳ sau">›</button></span></div>`}`;
+      : `<div class="range"><span class="nw">${d.label}</span><span><button class="rbtn" style="border-radius:12px" data-act="pprev" aria-label="Kỳ trước">‹</button> <button class="rbtn" style="border-radius:12px" data-act="pnext" aria-label="Kỳ sau">›</button></span></div>`}`;
   if (r.mode === 'job') return head + viewReportJob(d) + '</div>';
   const groups = groupByJob(d.list), max = Math.max(1, ...groups.map(g => g.total));
-  return head + `<div class="tot"><div class="sub" style="color:#fff;opacity:.9">Tổng thu nhập</div><div class="big">${money(total)}</div>
-    <div style="font-size:13px;opacity:.9">${d.list.length} ca · ${hrs(hours)} giờ làm</div>
-    <div class="prog"><span style="width:${total ? Math.round(paid / total * 100) : 0}%"></span></div>
-    <div class="row" style="justify-content:space-between;font-size:13px;margin-top:6px"><span>Đã nhận <b class="nw">${money(paid)}</b></span><span>Chưa nhận <b class="nw">${money(total - paid)}</b></span></div></div>
+  const pc = total ? paid / total : 0, dash = (213.6 * pc).toFixed(1);
+  return head + `<div class="tot" data-party="1"><div class="grow"><div class="tl">Tổng thu nhập</div><div class="big" id="totv" data-v="${total}">${money(S.grow ? 0 : total)}</div>
+    <div class="tl">${d.list.length} ca · ${hrs(hours)} giờ làm</div>
+    <div class="tp">Đã nhận <b class="nw">${money(paid)}</b></div><div class="tl">Chưa nhận <span class="nw">${money(total - paid)}</span></div></div>
+    <svg class="ring" width="88" height="88" viewBox="0 0 86 86" role="img" aria-label="Đã nhận ${Math.round(pc * 100)}%"><circle cx="43" cy="43" r="34" fill="none" stroke="rgba(255,255,255,.22)" stroke-width="10"/>
+      <circle class="rv" cx="43" cy="43" r="34" fill="none" stroke="#fff" stroke-width="10" stroke-linecap="round" transform="rotate(-90 43 43)" stroke-dasharray="${S.grow ? 0 : dash} 214" data-dash="${dash}"${paid ? '' : ' stroke-opacity="0"'}/>
+      <text x="43" y="49" text-anchor="middle" fill="#fff" font-size="17" font-weight="800">${Math.round(pc * 100)}%</text></svg></div>
     <div style="margin-top:8px">${groups.map(g => {
       const allPaid = g.items.every(x => x.paid);
       return `<div class="rr"><button class="grow" data-rjob="${esc(g.key)}" style="border:0;background:none;text-align:left;padding:0"><div class="row" style="justify-content:space-between;align-items:baseline"><span style="font-size:15px;font-weight:600">${esc(g.name)}</span><span class="b nw">${money(g.total)}</span></div>
-        <div class="rb"><span style="width:${Math.round(g.total / max * 100)}%;background:${esc(g.color)}"></span></div><div class="hint">${jobMeta(g)} · ${allPaid ? 'đã nhận' : 'chưa nhận'}</div></button>
-        <button class="tick ${allPaid ? 'on' : ''}" data-paid="${esc(g.key)}" aria-label="Đã đối chiếu và nhận tiền">${allPaid ? '✓' : ''}</button></div>`;
+        <div class="rb"><span style="width:${S.grow ? 0 : Math.round(g.total / max * 100)}%;background:${hex(g.color)}" data-w="${Math.round(g.total / max * 100)}"></span></div><div class="hint">${jobMeta(g)} · ${allPaid ? 'đã nhận' : 'chưa nhận'}</div></button>
+        <button class="tick ${allPaid ? 'on' : ''}${allPaid && S.pop === g.key ? ' pop' : ''}" data-paid="${esc(g.key)}" aria-label="Đã đối chiếu và nhận tiền">${allPaid ? ic('check', 24) : ''}</button></div>`;
     }).join('') || '<div class="empty">Không có ca nào trong kỳ này.</div>'}</div>
     <div class="foot">Ô tick: đã đối chiếu và nhận tiền của công việc đó trong kỳ đang xem.</div></div>`;
 }
@@ -325,9 +418,9 @@ function viewReportJob(d) {
   const total = items.reduce((s, x) => s + (x.pay || 0), 0), hours = items.reduce((s, x) => s + durH(x.start, x.end), 0);
   const allPaid = items.length && items.every(x => x.paid);
   return `<div class="f"><label for="rj">Công việc</label><select class="in" id="rj" data-rj="1">${opts.map(o => `<option value="${esc(o.v)}" ${o.v === S.rep.job ? 'selected' : ''}>${esc(o.l)}</option>`).join('')}</select></div>
-    <div class="card row" style="background:var(--gt);justify-content:space-between"><div><div class="sub" style="color:var(--g2);font-weight:700">Thu nhập dự kiến</div><div style="font-size:26px;font-weight:800;color:var(--g2)">${money(total)}</div>
+    <div class="card row" data-party="1" style="background:var(--gt);justify-content:space-between;position:relative;overflow:hidden"><div><div class="sub" style="color:var(--g2);font-weight:700">Thu nhập dự kiến</div><div style="font-size:26px;font-weight:800;color:var(--g2)">${money(total)}</div>
       <div class="hint">${items.length} ca · ${hrs(hours)} giờ · ${allPaid ? 'Đã nhận' : 'Chưa đối chiếu'}</div></div>
-      ${items.length ? `<button class="chip ${allPaid ? 'on' : ''}" data-paidf="1" style="height:44px">${allPaid ? '✓ Đã nhận' : 'Tick đã nhận'}</button>` : ''}</div>
+      ${items.length ? `<button class="chip ${allPaid ? 'on' : ''}${allPaid && S.pop === 'f' ? ' pop' : ''}" data-paidf="1" style="height:44px">${allPaid ? ic('check', 18) + 'Đã nhận' : 'Tick đã nhận'}</button>` : ''}</div>
     <table class="tbl"><thead><tr><th>Ngày</th><th>Giờ làm</th><th>Tiền</th></tr></thead><tbody>${items.map(s => { const x = parseYmd(s.date); return `<tr><td class="b">${WD[x.getDay()]} ${dm(x)}</td><td><span class="dot" style="display:inline-block;background:${esc(colorOf(s))};margin-right:6px"></span>${hm(s.start)}–${hm(s.end)} · ${hrs(durH(s.start, s.end))}h</td><td>${money(s.pay)}</td></tr>`; }).join('') || '<tr><td colspan="3" class="empty">Không có ca nào.</td></tr>'}</tbody></table>`;
 }
 function setPaid(items) {
@@ -422,15 +515,16 @@ document.addEventListener('click', e => {
   if (ds.job) { openJob(ds.job); return; }
   if (ds.rem) { const f = S.sheet.f; f.reminders = f.reminders.includes(ds.rem) ? f.reminders.filter(r => r !== ds.rem) : [...f.reminders, ds.rem]; renderSheet(); return; }
   if (ds.color) { S.sheet.f.color = ds.color; renderSheet(); return; }
+  if (ds.icon) { S.sheet.f.icon = ds.icon; renderSheet(); return; }
   if (ds.type) { S.sheet.f.type = ds.type; renderSheet(); return; }
   if (ds.rmode) { S.rep.mode = ds.rmode; render(); return; }
   if (ds.kind) { S.rep.kind = ds.kind; render(); return; }
   if (ds.rjob) { const v = S.jobs.find(j => j.id === ds.rjob) ? 'j:' + ds.rjob : ''; if (v) { S.rep.job = v; S.rep.mode = 'job'; render(); window.scrollTo(0, 0); } return; }
-  if (ds.paid) { const d = repData(); setPaid(d.list.filter(s => (s.jobId || s.jobName) === ds.paid)); return; }
-  if (ds.paidf) { const d = repData(); setPaid(filterJob(d.list, S.rep.job)); return; }
+  if (ds.paid) { const d = repData(), items = d.list.filter(s => (s.jobId || s.jobName) === ds.paid); celebrate(d.list, items, ds.paid); setPaid(items); return; }
+  if (ds.paidf) { const d = repData(), items = filterJob(d.list, S.rep.job); celebrate(items, items, 'f'); setPaid(items); return; }
   const act = ds.act;
   if (act === 'close') closeSheet();
-  else if (act === 'mprev' || act === 'mnext') { S.month = new Date(S.month.getFullYear(), S.month.getMonth() + (act === 'mnext' ? 1 : -1), 1); render(); }
+  else if (act === 'mprev' || act === 'mnext') { S.month = new Date(S.month.getFullYear(), S.month.getMonth() + (act === 'mnext' ? 1 : -1), 1); S.slide = act === 'mnext' ? 'sl' : 'sr'; render(); }
   else if (act === 'save') saveShift(false);
   else if (act === 'saveics') saveShift(true);
   else if (act === 'delshift') { if (t.dataset.sure) { deleteDoc(doc(db, 'users', S.user.uid, 'shifts', S.sheet.id)).catch(x => toast('Lỗi: ' + x.code)); closeSheet(); toast('Đã xoá ca. Nhớ xoá trong Lịch iPhone nếu đã thêm.'); } else { t.dataset.sure = '1'; t.textContent = 'Bấm lần nữa để xoá'; } }
@@ -472,5 +566,21 @@ document.addEventListener('input', e => {
   }
 });
 $sheet.addEventListener('click', e => { if (e.target === $sheet) closeSheet(); });
+// Ticking "paid": the tick pops, and confetti if this makes everything in the period paid.
+function celebrate(all, items, key) {
+  const on = items.length > 0 && !items.every(x => x.paid);
+  S.pop = on ? key : '';
+  S.party = on && all.every(x => items.includes(x) || x.paid);
+}
+// Swipe left/right on the month grid to change month.
+let swipe = null;
+$app.addEventListener('touchstart', e => { swipe = e.target.closest('.grid') ? [e.touches[0].clientX, e.touches[0].clientY] : null; }, { passive: true });
+$app.addEventListener('touchend', e => {
+  if (!swipe) return;
+  const dx = e.changedTouches[0].clientX - swipe[0], dy = e.changedTouches[0].clientY - swipe[1]; swipe = null;
+  if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+  const k = dx < 0 ? 1 : -1;
+  S.month = new Date(S.month.getFullYear(), S.month.getMonth() + k, 1); S.slide = k > 0 ? 'sl' : 'sr'; render();
+}, { passive: true });
 
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
